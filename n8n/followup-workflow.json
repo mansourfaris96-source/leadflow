@@ -1,0 +1,265 @@
+{
+  "name": "LeadFlow — Follow-Up Sequencer",
+  "notes": "Runs daily at 09:00. Reads all leads from Google Sheets, checks their status and contacted_at date, and fires the correct follow-up (Day 3 or Day 7) via Gmail. Marks leads 'cold' at Day 14 with no reply.",
+  "nodes": [
+    {
+      "id": "fu-1",
+      "name": "Daily Schedule (09:00)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "position": [180, 300],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "days", "daysInterval": 1, "triggerAtHour": 9, "triggerAtMinute": 0 }]
+        }
+      }
+    },
+    {
+      "id": "fu-2",
+      "name": "Read All Leads from Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [380, 300],
+      "parameters": {
+        "operation": "getAll",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Leads!A:R",
+        "options": { "headerRow": 1 }
+      },
+      "notes": "Reads entire Leads sheet. Expects columns: name, email, status, contacted_at, follow_up_1_at, follow_up_2_at, dm_opener_en, wa_link_en, score, row_index"
+    },
+    {
+      "id": "fu-3",
+      "name": "Filter: Due for Follow-up 1 (Day 3+, status=contacted)",
+      "type": "n8n-nodes-base.filter",
+      "position": [600, 160],
+      "parameters": {
+        "conditions": {
+          "string": [
+            { "value1": "={{ $json.status }}", "operation": "equals", "value2": "contacted" }
+          ],
+          "number": [
+            {
+              "value1": "={{ Math.floor((Date.now() - new Date($json.contacted_at).getTime()) / 86400000) }}",
+              "operation": "largerEqual",
+              "value2": 3
+            }
+          ]
+        },
+        "combineConditions": "and"
+      }
+    },
+    {
+      "id": "fu-4",
+      "name": "Filter: Due for Follow-up 2 (Day 7+, status=follow_up_1)",
+      "type": "n8n-nodes-base.filter",
+      "position": [600, 300],
+      "parameters": {
+        "conditions": {
+          "string": [
+            { "value1": "={{ $json.status }}", "operation": "equals", "value2": "follow_up_1" }
+          ],
+          "number": [
+            {
+              "value1": "={{ Math.floor((Date.now() - new Date($json.follow_up_1_at).getTime()) / 86400000) }}",
+              "operation": "largerEqual",
+              "value2": 4
+            }
+          ]
+        },
+        "combineConditions": "and"
+      }
+    },
+    {
+      "id": "fu-5",
+      "name": "Filter: Mark Cold (Day 14+, status=follow_up_2)",
+      "type": "n8n-nodes-base.filter",
+      "position": [600, 440],
+      "parameters": {
+        "conditions": {
+          "string": [
+            { "value1": "={{ $json.status }}", "operation": "equals", "value2": "follow_up_2" }
+          ],
+          "number": [
+            {
+              "value1": "={{ Math.floor((Date.now() - new Date($json.follow_up_2_at).getTime()) / 86400000) }}",
+              "operation": "largerEqual",
+              "value2": 7
+            }
+          ]
+        },
+        "combineConditions": "and"
+      }
+    },
+    {
+      "id": "fu-6",
+      "name": "Generate Follow-up 1 Message (Claude)",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [820, 160],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AGENT_URL }}/generate-followup",
+        "sendBody": true,
+        "bodyContentType": "json",
+        "jsonBody": "={{ JSON.stringify({ lead: $json, sequence: 1 }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "notes": "Claude writes the Day-3 follow-up. Returns { message, lead_name, sequence }."
+    },
+    {
+      "id": "fu-7",
+      "name": "Generate Follow-up 2 Message (Claude)",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [820, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AGENT_URL }}/generate-followup",
+        "sendBody": true,
+        "bodyContentType": "json",
+        "jsonBody": "={{ JSON.stringify({ lead: $json, sequence: 2 }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "notes": "Claude writes the Day-7 final follow-up. Returns { message, lead_name, sequence }."
+    },
+    {
+      "id": "fu-8",
+      "name": "Send Follow-up 1 Email",
+      "type": "n8n-nodes-base.gmail",
+      "position": [1040, 100],
+      "parameters": {
+        "operation": "send",
+        "toList": "={{ $('Filter: Due for Follow-up 1 (Day 3+, status=contacted)').item.json.email }}",
+        "subject": "Following up — {{ $('Filter: Due for Follow-up 1 (Day 3+, status=contacted)').item.json.name }}",
+        "emailType": "text",
+        "message": "={{ $json.message }}"
+      }
+    },
+    {
+      "id": "fu-9",
+      "name": "Send Follow-up 2 Email",
+      "type": "n8n-nodes-base.gmail",
+      "position": [1040, 260],
+      "parameters": {
+        "operation": "send",
+        "toList": "={{ $('Filter: Due for Follow-up 2 (Day 7+, status=follow_up_1)').item.json.email }}",
+        "subject": "Last note — {{ $('Filter: Due for Follow-up 2 (Day 7+, status=follow_up_1)').item.json.name }}",
+        "emailType": "text",
+        "message": "={{ $json.message }}"
+      }
+    },
+    {
+      "id": "fu-10",
+      "name": "Update Sheet: follow_up_1 sent",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [1260, 100],
+      "parameters": {
+        "operation": "update",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Leads!A:R",
+        "options": { "headerRow": 1 },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "follow_up_1",
+            "follow_up_1_at": "={{ new Date().toISOString() }}",
+            "follow_up_1_message": "={{ $('Generate Follow-up 1 Message (Claude)').item.json.message }}"
+          }
+        },
+        "where": {
+          "values": [{ "lookupColumn": "name", "lookupValue": "={{ $('Filter: Due for Follow-up 1 (Day 3+, status=contacted)').item.json.name }}" }]
+        }
+      }
+    },
+    {
+      "id": "fu-11",
+      "name": "Update Sheet: follow_up_2 sent",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [1260, 260],
+      "parameters": {
+        "operation": "update",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Leads!A:R",
+        "options": { "headerRow": 1 },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "follow_up_2",
+            "follow_up_2_at": "={{ new Date().toISOString() }}",
+            "follow_up_2_message": "={{ $('Generate Follow-up 2 Message (Claude)').item.json.message }}"
+          }
+        },
+        "where": {
+          "values": [{ "lookupColumn": "name", "lookupValue": "={{ $('Filter: Due for Follow-up 2 (Day 7+, status=follow_up_1)').item.json.name }}" }]
+        }
+      }
+    },
+    {
+      "id": "fu-12",
+      "name": "Update Sheet: mark cold",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [820, 440],
+      "parameters": {
+        "operation": "update",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Leads!A:R",
+        "options": { "headerRow": 1 },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "cold"
+          }
+        },
+        "where": {
+          "values": [{ "lookupColumn": "name", "lookupValue": "={{ $json.name }}" }]
+        }
+      },
+      "notes": "No email sent — just marks the lead cold so future runs skip it."
+    },
+    {
+      "id": "fu-13",
+      "name": "Slack: Notify Follow-ups Sent",
+      "type": "n8n-nodes-base.slack",
+      "position": [1480, 180],
+      "parameters": {
+        "channel": "#leads",
+        "text": "📬 *Follow-up Sent*\nLead: {{ $('Filter: Due for Follow-up 1 (Day 3+, status=contacted)').item.json.name || $('Filter: Due for Follow-up 2 (Day 7+, status=follow_up_1)').item.json.name }}\nSequence: Day-{{ $json.sequence === 1 ? '3' : '7' }} follow-up\nEmail: {{ $json.lead_name }}"
+      }
+    }
+  ],
+  "connections": {
+    "Daily Schedule (09:00)": { "main": [[
+      { "node": "Read All Leads from Sheet", "type": "main", "index": 0 }
+    ]]},
+    "Read All Leads from Sheet": { "main": [[
+      { "node": "Filter: Due for Follow-up 1 (Day 3+, status=contacted)", "type": "main", "index": 0 },
+      { "node": "Filter: Due for Follow-up 2 (Day 7+, status=follow_up_1)", "type": "main", "index": 0 },
+      { "node": "Filter: Mark Cold (Day 14+, status=follow_up_2)", "type": "main", "index": 0 }
+    ]]},
+    "Filter: Due for Follow-up 1 (Day 3+, status=contacted)": { "main": [[
+      { "node": "Generate Follow-up 1 Message (Claude)", "type": "main", "index": 0 }
+    ]]},
+    "Filter: Due for Follow-up 2 (Day 7+, status=follow_up_1)": { "main": [[
+      { "node": "Generate Follow-up 2 Message (Claude)", "type": "main", "index": 0 }
+    ]]},
+    "Filter: Mark Cold (Day 14+, status=follow_up_2)": { "main": [[
+      { "node": "Update Sheet: mark cold", "type": "main", "index": 0 }
+    ]]},
+    "Generate Follow-up 1 Message (Claude)": { "main": [[
+      { "node": "Send Follow-up 1 Email", "type": "main", "index": 0 }
+    ]]},
+    "Generate Follow-up 2 Message (Claude)": { "main": [[
+      { "node": "Send Follow-up 2 Email", "type": "main", "index": 0 }
+    ]]},
+    "Send Follow-up 1 Email": { "main": [[
+      { "node": "Update Sheet: follow_up_1 sent", "type": "main", "index": 0 }
+    ]]},
+    "Send Follow-up 2 Email": { "main": [[
+      { "node": "Update Sheet: follow_up_2 sent", "type": "main", "index": 0 }
+    ]]},
+    "Update Sheet: follow_up_1 sent": { "main": [[
+      { "node": "Slack: Notify Follow-ups Sent", "type": "main", "index": 0 }
+    ]]},
+    "Update Sheet: follow_up_2 sent": { "main": [[
+      { "node": "Slack: Notify Follow-ups Sent", "type": "main", "index": 0 }
+    ]]}
+  },
+  "settings": { "executionOrder": "v1" }
+}

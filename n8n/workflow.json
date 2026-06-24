@@ -1,0 +1,159 @@
+{
+  "name": "LeadFlow — Full Pipeline",
+  "nodes": [
+    {
+      "id": "1",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "position": [200, 300],
+      "parameters": {
+        "path": "leadflow-run",
+        "httpMethod": "POST",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "notes": "Entry point. Next.js frontend POSTs here with { business_type, city, limit, user_email }. Also triggered by the Schedule node for automated weekly runs."
+    },
+    {
+      "id": "2",
+      "name": "Schedule (Weekly Auto-Run)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "position": [200, 160],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "weeks", "weeksInterval": 1, "triggerAtDay": [1], "triggerAtHour": 9, "triggerAtMinute": 0 }]
+        }
+      },
+      "notes": "Runs every Monday 09:00 automatically. Passes saved search params below."
+    },
+    {
+      "id": "3",
+      "name": "Set Default Params (Scheduled)",
+      "type": "n8n-nodes-base.set",
+      "position": [420, 160],
+      "parameters": {
+        "values": {
+          "string": [
+            { "name": "business_type", "value": "Coffee Shops" },
+            { "name": "city", "value": "Dubai" },
+            { "name": "user_email", "value": "your@email.com" },
+            { "name": "limit", "value": "15" }
+          ]
+        }
+      },
+      "notes": "Change these to the saved search you want to auto-run weekly."
+    },
+    {
+      "id": "4",
+      "name": "Run AI Lead Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [640, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AGENT_URL }}/run-agent",
+        "sendBody": true,
+        "bodyContentType": "json",
+        "jsonBody": "={{ JSON.stringify({ business_type: $json.business_type || $json.body.business_type, city: $json.city || $json.body.city, limit: parseInt($json.limit || $json.body.limit || 15), user_email: $json.user_email || $json.body.user_email }) }}",
+        "options": { "timeout": 300000 }
+      },
+      "notes": "Calls FastAPI agent. Returns array of scored leads. Timeout 5min to allow Apify + Scrapling + Claude to finish."
+    },
+    {
+      "id": "5",
+      "name": "Filter Hot Leads (score ≥ 8)",
+      "type": "n8n-nodes-base.filter",
+      "position": [860, 200],
+      "parameters": {
+        "conditions": {
+          "number": [{ "value1": "={{ $json.score }}", "operation": "largerEqual", "value2": 8 }]
+        }
+      },
+      "notes": "Splits the lead array — hot leads (8+) go to Slack immediately. All leads still go to Sheets."
+    },
+    {
+      "id": "6",
+      "name": "Slack — Hot Lead Alert",
+      "type": "n8n-nodes-base.slack",
+      "position": [1080, 140],
+      "parameters": {
+        "channel": "#leads",
+        "text": "🔥 *Hot Lead Found!* (Score: {{ $json.score }}/10)\n*Business:* {{ $json.name }}\n*Email:* {{ $json.email || 'N/A' }}\n*Phone:* {{ $json.phone || 'N/A' }}\n*Rating:* {{ $json.rating }}★ ({{ $json.reviews }} reviews)\n*Grade:* {{ $json.grade }}\n*AI Opener:*\n```{{ $json.dm_opener_en }}```\n*WhatsApp:* {{ $json.wa_link_en }}",
+        "otherOptions": { "unfurl_links": false }
+      },
+      "notes": "Pings #leads channel instantly when a hot lead (8+) is found. Requires Slack credentials set in n8n."
+    },
+    {
+      "id": "7",
+      "name": "Google Sheets — Append All Leads",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [1080, 320],
+      "parameters": {
+        "operation": "append",
+        "sheetId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "range": "Leads!A:N",
+        "valueInputMode": "USER_ENTERED",
+        "options": {},
+        "dataToSend": "autoMapInputData",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "={{ $json.name }}",
+            "email": "={{ $json.email }}",
+            "phone": "={{ $json.phone }}",
+            "website": "={{ $json.website }}",
+            "rating": "={{ $json.rating }}",
+            "reviews": "={{ $json.reviews }}",
+            "social": "={{ $json.social }}",
+            "score": "={{ $json.score }}",
+            "grade": "={{ $json.grade }}",
+            "score_reasons": "={{ $json.score_reasons.join(', ') }}",
+            "dm_opener_en": "={{ $json.dm_opener_en }}",
+            "wa_link_en": "={{ $json.wa_link_en }}",
+            "found_at": "={{ new Date().toISOString() }}"
+          }
+        }
+      },
+      "notes": "Appends every lead to Google Sheets automatically. Set GOOGLE_SHEET_ID env var. Client can watch the sheet fill live."
+    },
+    {
+      "id": "8",
+      "name": "Gmail — Send CSV Summary",
+      "type": "n8n-nodes-base.gmail",
+      "position": [1080, 460],
+      "parameters": {
+        "operation": "send",
+        "toList": "={{ $('Webhook Trigger').item.json.body.user_email || $env.DEFAULT_EMAIL }}",
+        "subject": "LeadFlow: {{ $('Run AI Lead Agent').item.json.length }} new leads found — {{ $('Webhook Trigger').item.json.body.business_type || 'Auto-run' }} in {{ $('Webhook Trigger').item.json.body.city || '' }}",
+        "emailType": "html",
+        "message": "<h2 style='font-family:sans-serif'>🤖 LeadFlow Results</h2><p style='font-family:sans-serif;color:#555'>Your AI agent found <strong>{{ $('Run AI Lead Agent').item.json.length }} leads</strong> and scored them automatically.</p><p style='font-family:sans-serif;color:#555'>🔥 Hot leads (8+/10) have already been sent to your Slack channel.<br>📊 All leads have been added to your <a href='https://docs.google.com/spreadsheets/d/{{ $env.GOOGLE_SHEET_ID }}'>Google Sheet</a>.</p><p style='font-family:sans-serif;color:#888;font-size:12px'>Powered by LeadFlow · Claude API · n8n</p>"
+      },
+      "notes": "Sends HTML email to user_email after every run. Requires Gmail OAuth credentials."
+    },
+    {
+      "id": "9",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [1300, 300],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, leads: $('Run AI Lead Agent').all().map(i => i.json), total: $('Run AI Lead Agent').all().length }) }}"
+      },
+      "notes": "Returns all leads as JSON to the Next.js frontend so the UI can display them immediately."
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": { "main": [[{ "node": "Run AI Lead Agent", "type": "main", "index": 0 }]] },
+    "Schedule (Weekly Auto-Run)": { "main": [[{ "node": "Set Default Params (Scheduled)", "type": "main", "index": 0 }]] },
+    "Set Default Params (Scheduled)": { "main": [[{ "node": "Run AI Lead Agent", "type": "main", "index": 0 }]] },
+    "Run AI Lead Agent": {
+      "main": [[
+        { "node": "Filter Hot Leads (score ≥ 8)", "type": "main", "index": 0 },
+        { "node": "Google Sheets — Append All Leads", "type": "main", "index": 0 },
+        { "node": "Gmail — Send CSV Summary", "type": "main", "index": 0 },
+        { "node": "Respond to Webhook", "type": "main", "index": 0 }
+      ]]
+    },
+    "Filter Hot Leads (score ≥ 8)": { "main": [[{ "node": "Slack — Hot Lead Alert", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

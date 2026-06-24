@@ -1,36 +1,59 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# LeadFlow — AI Lead Generation Agent
 
-## Getting Started
+> Find qualified business leads with AI-written personalized outreach, automatic scoring, and n8n-powered delivery to Slack, Google Sheets, and email.
 
-First, run the development server:
+**Stack:** Next.js · FastAPI · Claude API · Apify · Scrapling · n8n
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## Architecture
+
+```
+Next.js UI → FastAPI Agent → n8n Workflow
+                  ↓               ↓
+           Apify (scrape)    Google Sheets
+           Scrapling (enrich) Slack alerts
+           Claude (openers)  Gmail summary
+           Scorer (rank)     Webhook response
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Features
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+| Feature | Description |
+|---|---|
+| 🔍 Lead Discovery | Apify scrapes Google Maps for real businesses |
+| 📧 Contact Enrichment | Scrapling visits each website to find emails + socials |
+| 🤖 AI Openers | Claude writes personalized outreach per lead |
+| 🏆 Lead Scoring | 1–10 score based on rating, reachability, upsell potential |
+| ⚙️ n8n Automation | Orchestrates delivery to Sheets, Slack, Gmail |
+| 📅 Scheduled Runs | Auto-runs every Monday 09:00 |
+| 📊 Google Sheets | All leads auto-appended |
+| 🔔 Slack Alerts | Hot leads (8+/10) pinged instantly |
+| 📬 Email Delivery | Summary email after every run |
+| 🗂️ Lead Drawer | Click any lead → full details + copy opener + WhatsApp |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Quick Start
 
-## Learn More
+```bash
+# 1. Frontend
+npm install && npm run dev
 
-To learn more about Next.js, take a look at the following resources:
+# 2. Agent backend
+cd agent && pip install -r requirements.txt
+uvicorn main:app --reload --port 8000
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+# 3. n8n — import n8n/workflow.json, add credentials, activate
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Environment Variables
 
-## Deploy on Vercel
+**.env.local**
+```
+NEXT_PUBLIC_AGENT_URL=http://localhost:8000
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+**agentic-operator/.env**
+```
+ANTHROPIC_API_KEY=sk-ant-...
+APIFY_TOKEN=apify_api_...
+OUTREACH_SENDER_NAME=Faris
+OUTREACH_PORTFOLIO=farismansour.netlify.app
+```
